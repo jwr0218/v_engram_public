@@ -32,7 +32,7 @@ class DirectionalNgramHashMemory(nn.Module):
         self,
         num_buckets: int = 16384,
         embed_dim: int = 64,
-        ngram_orders: tuple[int, ...] = (2, 3, 4, 5, 6),
+        ngram_orders: tuple[int, ...] = (2, 3),
         num_heads: int = 4,
         seed: int = 42,
     ):

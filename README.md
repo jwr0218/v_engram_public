@@ -155,7 +155,7 @@ optimizer = torch.optim.AdamW(params, lr=1e-4)
 |---|---|---|
 | `num_buckets` | 16384 | 해시 버킷 수 |
 | `embed_dim` | 64 | n-gram order당 임베딩 차원 |
-| `ngram_orders` | `(2, 3, 4, 5, 6)` | bigram ~ 6-gram |
+| `ngram_orders` | `(2, 3)` | bigram + trigram |
 | `num_heads` | 4 | multi-head 해싱 수 |
 | `num_channels` | 4 | gate 채널 수 |
 | `res_scale_init` | 0.1 | residual scale 초기값 |
