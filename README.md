@@ -2,48 +2,48 @@
 
 **V-Engram**: Directional N-gram Hash Memory adapter for Vision-Language Models (VLMs).
 
-이미지 패치의 공간적 문맥(수직/수평 방향 n-gram)을 경량 해시 메모리로 인코딩하고, VLM 디코더 레이어에 gated residual adapter로 삽입합니다.
+Encodes spatial context of image patches — vertical and horizontal n-gram patterns — into a lightweight hash memory, then injects it into VLM decoder layers as a gated residual adapter.
 
 ---
 
-## 핵심 아이디어
+## Core Idea
 
-이미지 패치를 KMeans 코드북 인덱스(`codes: [B, H, W]`)로 표현한 뒤, 각 패치 위치에서
+Image patches are represented as KMeans codebook indices (`codes: [B, H, W]`). For each patch position, two directional n-gram contexts are captured:
 
-- **V (vertical)**: 열 방향 이웃들의 n-gram → 상하 공간 패턴
-- **H (horizontal)**: 행 방향 이웃들의 n-gram → 좌우 공간 패턴
+- **V (vertical)**: n-grams over column-direction neighbors → vertical spatial patterns
+- **H (horizontal)**: n-grams over row-direction neighbors → horizontal spatial patterns
 
-을 XOR-multiplicative 해시로 임베딩합니다. 이 메모리를 VLM 특정 레이어의 이미지 토큰 hidden state에 gated residual delta로 더해, 사전 학습된 VLM 가중치를 건드리지 않고 공간 문맥을 주입합니다.
+These are embedded via XOR-multiplicative hashing with learnable lookup tables, then added to image token hidden states as a gated residual delta — without modifying any pretrained VLM weights.
 
 ---
 
-## 구성 모듈
+## Modules
 
-| 파일 | 클래스 / 함수 | 역할 |
+| File | Class / Function | Role |
 |---|---|---|
-| `ngram_hash.py` | `DirectionalNgramHashMemory` | 패치 코드 → V/H 방향 n-gram 해시 임베딩 |
+| `ngram_hash.py` | `DirectionalNgramHashMemory` | Patch codes → V/H directional n-gram hash embeddings |
 | `adapter.py` | `EngramAdapter`, `DirectionalGatedPath` | Gated residual adapter (sigmoid-softmax gate) |
-| `inject.py` | `inject_vengram`, `remove_vengram` | VLM 레이어에 forward hook으로 adapter 삽입/제거 |
+| `inject.py` | `inject_vengram`, `remove_vengram` | Inject / remove adapters into VLM layers via forward hooks |
 
 ---
 
-## 설치
+## Installation
 
 ```bash
 pip install torch sympy numpy
-# 이 패키지는 로컬 설치 기준:
+# Local install:
 pip install -e .
 ```
 
 ---
 
-## 빠른 시작
+## Quick Start
 
 ```python
 import torch
 from v_engram import DirectionalNgramHashMemory, inject_vengram, remove_vengram
 
-# 1. 메모리 모듈 초기화
+# 1. Initialize memory module
 memory = DirectionalNgramHashMemory(
     num_buckets=16384,
     embed_dim=64,
@@ -51,84 +51,84 @@ memory = DirectionalNgramHashMemory(
     num_heads=4,
 ).to(device)
 
-# 2. 패치 코드 준비 (KMeans 코드북 인덱스)
-#    예: ViT 패치를 K=512 코드북으로 양자화한 결과
+# 2. Prepare patch codes (KMeans codebook indices)
+#    e.g., ViT patches quantized with K=512 codebook
 codes = torch.randint(0, 512, (batch, H_patches, W_patches), device=device)
 
-# 3. 이미지 토큰 마스크 (VLM 시퀀스 내 이미지 토큰 위치)
+# 3. Image token mask (positions of image tokens in the VLM sequence)
 image_token_mask = ...  # [B, S] bool
 
-# 4. VLM에 adapter 주입 (Qwen3-VL 예시)
+# 4. Inject adapters into VLM (Qwen3-VL example)
 handles = inject_vengram(
     model=vlm,
     memory=memory,
     codes=codes,
     image_token_mask=image_token_mask,
     grid_hw=(H_patches, W_patches),
-    layers=[7, 10, 14, 17],   # adapter를 삽입할 레이어 인덱스
+    layers=[7, 10, 14, 17],   # layer indices to inject adapters
     d_model=2048,
     num_channels=4,
     model_type="qwen3vl",
 )
 
-# 5. 추론 / 학습
+# 5. Inference / training
 outputs = vlm(**inputs)
 
-# 6. hook 제거
+# 6. Remove hooks
 remove_vengram(handles)
 ```
 
 ---
 
-## 아키텍처 상세
+## Architecture
 
 ### DirectionalNgramHashMemory
 
 ```
 codes [B, H, W]
     │
-    ├─ V 방향 (열): shift(0), shift(1), ..., shift(n-1) → XOR hash → multi-head embed
-    └─ H 방향 (행): shift(0), shift(1), ..., shift(n-1) → XOR hash → multi-head embed
+    ├─ V direction (columns): shift(0), shift(1), ..., shift(n-1) → XOR hash → multi-head embed
+    └─ H direction (rows):    shift(0), shift(1), ..., shift(n-1) → XOR hash → multi-head embed
 
-출력: mV [B, H*W, m_dim],  mH [B, H*W, m_dim]
+Output: mV [B, H*W, m_dim],  mH [B, H*W, m_dim]
 m_dim = embed_dim * num_heads * len(ngram_orders)
-      = 64 * 4 * 2 = 512  (기본값)
+      = 64 * 4 * 2 = 512  (default)
 ```
 
-- 각 (n-gram order, head)마다 서로 다른 소수(prime mod)를 사용 → 충돌 최소화
-- multiplier는 고정(학습 안 됨), 임베딩 테이블만 학습
+- Each (n-gram order, head) pair uses a distinct prime modulus → minimizes hash collisions
+- Multipliers are fixed (not learned); only embedding tables are trainable
 
-### EngramAdapter (레이어당)
+### EngramAdapter (per layer)
 
 ```
 mV [B,T,dV] ──→ DirectionalGatedPath(V) ──→ mean(channel) ──┐
                                                                ├─ cat → LayerNorm → Linear(2D→D, zero-init) → × res_scale
 mH [B,T,dH] ──→ DirectionalGatedPath(H) ──→ mean(channel) ──┘
                                                                ↓
-                                                         delta → h_img에 더하기
+                                                         delta added to h_img
 ```
 
-- `merge_proj`는 zero-init → 학습 초기에 원본 VLM 출력 보존
-- `res_scale`은 학습 가능한 scalar (초기값 0.1)
+- `merge_proj` is zero-initialized → identity at the start of training (no perturbation)
+- `res_scale` is a learnable scalar (initial value 0.1)
 
 ### DirectionalGatedPath (sigmoid-softmax gate)
 
-각 채널 `c`에서:
+For each channel `c`:
 ```
-score_c = RMSNorm(Wk_c · mem) · RMSNorm(h_img) / √D   # 각 위치의 관련도
+score_c = RMSNorm(Wk_c · mem) · RMSNorm(h_img) / √D   # relevance per position
 
-G   = sigmoid(score_c + bias_c).sum()                   # 총 활성량
-p   = softmax(score_c × τ_c)                            # 분포
-α_c = G × p                                            # 어디서 얼마나 가져올지 분리
+G   = sigmoid(score_c + bias_c).sum()                   # total activation mass
+p   = softmax(score_c × τ_c)                            # distribution
+α_c = G × p                                             # separates how much vs. where
 ```
 
 ---
 
-## 지원 VLM
+## Supported VLMs
 
-`model_type` 인자로 지정:
+Specify via the `model_type` argument:
 
-| 값 | 모델 |
+| Value | Model |
 |---|---|
 | `"qwen3vl"` | Qwen3-VL |
 | `"qwen2vl"` | Qwen2-VL |
@@ -137,26 +137,26 @@ p   = softmax(score_c × τ_c)                            # 분포
 
 ---
 
-## 학습 파라미터
+## Training
 
-`inject_vengram` 호출 후 adapter 파라미터는 `model._vengram_adapters`에 등록됩니다.
+After calling `inject_vengram`, adapter parameters are registered under `model._vengram_adapters`.
 
 ```python
-# adapter만 학습하는 optimizer 예시
+# Example: optimize only adapter + memory parameters
 params = list(model._vengram_adapters.parameters()) + list(memory.parameters())
 optimizer = torch.optim.AdamW(params, lr=1e-4)
 ```
 
 ---
 
-## 주요 하이퍼파라미터
+## Hyperparameters
 
-| 파라미터 | 기본값 | 설명 |
+| Parameter | Default | Description |
 |---|---|---|
-| `num_buckets` | 16384 | 해시 버킷 수 |
-| `embed_dim` | 64 | n-gram order당 임베딩 차원 |
+| `num_buckets` | 16384 | Number of hash buckets |
+| `embed_dim` | 64 | Embedding dim per n-gram order |
 | `ngram_orders` | `(2, 3)` | bigram + trigram |
-| `num_heads` | 4 | multi-head 해싱 수 |
-| `num_channels` | 4 | gate 채널 수 |
-| `res_scale_init` | 0.1 | residual scale 초기값 |
-| `layers` | - | adapter 삽입 레이어 인덱스 목록 |
+| `num_heads` | 4 | Number of hash heads |
+| `num_channels` | 4 | Gate channel count |
+| `res_scale_init` | 0.1 | Initial residual scale |
+| `layers` | — | Layer indices to inject adapters |
